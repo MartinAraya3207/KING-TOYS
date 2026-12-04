@@ -45,6 +45,7 @@ Referencia orientativa, confirma los números de control con tu bibliografía.
 | Migración de BD (CP-R08) | Integridad y control de cambios (A.8.32) | — |
 
 ## 5. Mejoras que NO se implementaron (para citar como trabajo futuro)
+
 - Las reservas pendientes retienen stock sin vencimiento: un cliente podría bloquear stock indefinidamente.
 - `venta.id_vendedor` sigue en NULL (la sesión guarda un nombre de usuario, no un ID numérico).
 - No hay límite de intentos en el login (OWASP A07).
