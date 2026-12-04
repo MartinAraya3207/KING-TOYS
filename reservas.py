@@ -1,3 +1,5 @@
+import hashlib
+import logging
 import os
 import re
 import secrets
@@ -5,11 +7,11 @@ import sqlite3
 from datetime import datetime
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, send_file, session, url_for
-from werkzeug.utils import secure_filename
 
 from ventas import MAX_UNIDADES, conectar
 
 bp = Blueprint("reservas", __name__)
+auditoria = logging.getLogger("kingtoys.auditoria")
 
 MAX_COMPROBANTE_BYTES = 5 * 1024 * 1024
 EXTENSIONES_COMPROBANTE = {
@@ -39,7 +41,9 @@ def normalizar_instagram(valor):
 
 
 def validar_comprobante(archivo):
-    nombre = secure_filename(archivo.filename or "")
+    # La extensión se toma del nombre original (que nunca se usa para guardar el archivo).
+    # secure_filename() eliminaba los nombres sin letras latinas y rechazaba PDF válidos.
+    nombre = os.path.basename((archivo.filename or "").replace("\\", "/"))
     extension = os.path.splitext(nombre)[1].lower()
     tipo = EXTENSIONES_COMPROBANTE.get(extension)
     if not tipo:
@@ -50,16 +54,16 @@ def validar_comprobante(archivo):
     if not cabecera.startswith(tipo[0]):
         return None, "El archivo no coincide con el formato declarado."
 
-    archivo.stream.seek(0, os.SEEK_END)
-    tamano = archivo.stream.tell()
+    contenido = archivo.stream.read(MAX_COMPROBANTE_BYTES + 1)
     archivo.stream.seek(0)
-    if tamano <= 0 or tamano > MAX_COMPROBANTE_BYTES:
+    if not contenido or len(contenido) > MAX_COMPROBANTE_BYTES:
         return None, "El comprobante debe pesar entre 1 byte y 5 MB."
-    return (extension, tipo[1]), None
+    # Huella SHA-256: permite detectar el mismo comprobante usado en más de una reserva.
+    return (extension, tipo[1], hashlib.sha256(contenido).hexdigest()), None
 
 
 def guardar_comprobante(archivo, formato):
-    extension, _ = formato
+    extension = formato[0]
     carpeta = os.path.join(current_app.instance_path, "comprobantes_reservas")
     os.makedirs(carpeta, exist_ok=True)
     nombre = f"{secrets.token_hex(16)}{extension}"
@@ -105,14 +109,23 @@ def crear_reserva(instagram, archivo_comprobante, formato_comprobante):
         if not items:
             raise ValueError("Selecciona al menos un producto para reservar.")
 
+        # Integridad: un comprobante solo puede respaldar una reserva vigente.
+        # Una reserva rechazada libera su comprobante (índice único parcial en la BD).
+        duplicado = conn.execute(
+            "SELECT codigo FROM reserva WHERE comprobante_hash = ? AND estado <> 'rechazada'",
+            (formato_comprobante[2],),
+        ).fetchone()
+        if duplicado:
+            raise ValueError(f"Este comprobante ya fue utilizado en la reserva {duplicado['codigo']}.")
+
         codigo = generar_codigo(conn)
         nombre_archivo = guardar_comprobante(archivo_comprobante, formato_comprobante)
         ruta_archivo = os.path.join(current_app.instance_path, "comprobantes_reservas", nombre_archivo)
         fecha = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cur = conn.execute(
-            "INSERT INTO reserva (codigo, usuario_instagram, fecha, monto_total, comprobante_archivo) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (codigo, instagram, fecha, total, nombre_archivo),
+            "INSERT INTO reserva (codigo, usuario_instagram, fecha, monto_total, comprobante_archivo, comprobante_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (codigo, instagram, fecha, total, nombre_archivo, formato_comprobante[2]),
         )
         id_reserva = cur.lastrowid
         for producto, cantidad in items:
@@ -257,6 +270,8 @@ def reservas():
                     current_app.logger.exception("No se pudo registrar la reserva")
                     error = "No se pudo registrar la reserva. Intenta nuevamente."
                 if codigo_creado:
+                    auditoria.info("reserva_creada codigo=%s instagram=%s vendedor=%s",
+                                   codigo_creado, instagram, session.get("vendedor"))
                     return redirect(url_for("reservas.reservas", creada=codigo_creado))
 
     return render_template(
@@ -289,6 +304,9 @@ def validar_transferencia(id_reserva):
     except sqlite3.Error:
         current_app.logger.exception("No se pudo validar la transferencia")
         return redirect(url_for("reservas.reservas", aviso="error"))
+    nivel = logging.INFO if resultado == "ok" else logging.WARNING
+    auditoria.log(nivel, "transferencia_%s reserva=%s resultado=%s vendedor=%s",
+                  accion, id_reserva, resultado, session.get("vendedor"))
     aviso = {
         "ok": "transferencia_aprobada" if accion == "aprobar" else "transferencia_rechazada",
         "not_found": "reserva_no_encontrada",
@@ -362,9 +380,9 @@ def completar_retiro(id_reserva):
     conn = conectar()
     try:
         cur = conn.execute(
-            "UPDATE reserva SET estado = 'retirada', fecha_retiro = ? "
+            "UPDATE reserva SET estado = 'retirada', fecha_retiro = ?, retirada_por = ? "
             "WHERE id_reserva = ? AND estado = 'lista_retiro'",
-            (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), id_reserva),
+            (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), session.get("vendedor", ""), id_reserva),
         )
         conn.commit()
     except sqlite3.Error:
@@ -374,4 +392,7 @@ def completar_retiro(id_reserva):
     finally:
         conn.close()
     aviso = "retiro_completado" if cur.rowcount else "reserva_no_lista"
+    auditoria.log(logging.INFO if cur.rowcount else logging.WARNING, "%s reserva=%s vendedor=%s",
+                  "retiro_completado" if cur.rowcount else "retiro_rechazado_estado_invalido",
+                  id_reserva, session.get("vendedor"))
     return redirect(url_for("reservas.retiro_rapido", aviso=aviso))

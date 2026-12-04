@@ -18,10 +18,24 @@ def conectar():
     conn.execute('PRAGMA foreign_keys = ON')
     return conn
 
+# Columnas agregadas a `reserva` después de la primera versión (nombres fijos, no provienen del usuario).
+COLUMNAS_NUEVAS_RESERVA = {'retirada_por': 'TEXT', 'comprobante_hash': 'TEXT'}
+
+def migrar_bd(conn):
+    """Agrega las columnas nuevas a una BD creada con la versión anterior, sin perder datos."""
+    existentes = {fila['name'] for fila in conn.execute('PRAGMA table_info(reserva)')}
+    if not existentes:  # la tabla aún no existe: la crea el script SQL
+        return
+    for columna, tipo in COLUMNAS_NUEVAS_RESERVA.items():
+        if columna not in existentes:
+            conn.execute(f'ALTER TABLE reserva ADD COLUMN {columna} {tipo}')
+    conn.commit()
+
 def inicializar_bd():
-    """Crea las tablas si no existen (ejecuta el script SQL)."""
+    """Migra la BD si es necesario y crea las tablas que falten (ejecuta el script SQL)."""
     conn = conectar()
     try:
+        migrar_bd(conn)
         with open(SQL_PATH, encoding='utf-8') as f:
             conn.executescript(f.read())
     finally:

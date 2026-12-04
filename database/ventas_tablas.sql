@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS reserva (
     validada_por TEXT,
     fecha_validacion TEXT,
     fecha_retiro TEXT,
+    retirada_por TEXT,
+    comprobante_hash TEXT,
     id_venta INTEGER UNIQUE REFERENCES venta(id_venta)
 );
 
@@ -47,6 +49,11 @@ CREATE TABLE IF NOT EXISTS detalle_reserva (
 
 CREATE INDEX IF NOT EXISTS idx_reserva_usuario_estado
     ON reserva(usuario_instagram, estado);
+
+-- Un mismo comprobante no puede respaldar dos reservas vigentes (las rechazadas lo liberan).
+CREATE UNIQUE INDEX IF NOT EXISTS ux_reserva_comprobante_hash
+    ON reserva(comprobante_hash)
+    WHERE comprobante_hash IS NOT NULL AND estado <> 'rechazada';
 
 INSERT OR IGNORE INTO producto (nombre, precio, stock_disponible, categoria) VALUES
 ('Álbum Stitch Panini', 4990, 12, 'Álbumes'),
