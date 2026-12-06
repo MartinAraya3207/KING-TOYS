@@ -1,9 +1,11 @@
+import logging
 import os
 import sqlite3
 from datetime import datetime, date
-from flask import Blueprint, render_template, request, redirect, url_for
+from flask import Blueprint, render_template, request, redirect, url_for, session
 
 bp = Blueprint('ventas', __name__)
+auditoria = logging.getLogger("kingtoys.auditoria")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, 'kingtoys.db')
@@ -113,6 +115,10 @@ def caja():
             if not error:
                 try:
                     id_venta = registrar_venta(items, metodo)
+                    auditoria.info(
+                        "venta_registrada id=%s metodo=%s vendedor=%s",
+                        id_venta, metodo, session.get("vendedor")
+                    )
                     return redirect(url_for('ventas.caja', ok=id_venta))
                 except ValueError as e:
                     error = str(e)

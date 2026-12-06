@@ -39,6 +39,8 @@
 {% endif %}
 
 <form method="POST" action="/caja" id="form-venta" onsubmit="return validarVenta(event)">
+    <form method="POST" action="/caja" id="form-venta" onsubmit="return validarVenta(event)">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="caja-grid">
         <div class="glass-panel">
             <h3 class="section-title"><i class="fa-solid fa-boxes-stacked"></i> Productos</h3>
