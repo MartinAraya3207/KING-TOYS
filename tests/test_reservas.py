@@ -18,8 +18,16 @@ class ReservasWorkflowTests(unittest.TestCase):
         self.app = app_module.create_app({"TESTING": True, "SECRET_KEY": "test-secret"})
         self.app.instance_path = os.path.join(self.tempdir.name, "instance")
         self.client = self.app.test_client()
+        identificador = "sesion-de-prueba"
+        conn = ventas.conectar()
+        try:
+            conn.execute("INSERT INTO sesion_vendedor (identificador) VALUES (?)", (identificador,))
+            conn.commit()
+        finally:
+            conn.close()
         with self.client.session_transaction() as session:
             session["vendedor"] = "vendedor-test"
+            session["identificador_sesion"] = identificador
             session["csrf_token"] = "token-test"
 
     def tearDown(self):

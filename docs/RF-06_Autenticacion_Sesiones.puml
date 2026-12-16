@@ -1,0 +1,46 @@
+@startuml
+title RF-06 — Autenticación y revocación de sesión
+actor Vendedor
+participant Navegador
+participant "Flask (app.py)" as Flask
+database "SQLite: sesion_vendedor" as DB
+
+Vendedor -> Navegador: Abrir /login
+Navegador -> Flask: GET /login
+Flask --> Navegador: Formulario + token CSRF
+Vendedor -> Navegador: Enviar usuario, clave y CSRF
+Navegador -> Flask: POST /login
+Flask -> Flask: Verificar CSRF, usuario y hash de clave
+alt Credenciales inválidas
+    Flask -> Flask: Registrar intento fallido
+    Flask --> Navegador: Mostrar error genérico
+else Credenciales válidas
+    Flask -> DB: Insertar identificador aleatorio revocada=0
+    DB --> Flask: Sesión persistida
+    Flask --> Navegador: Cookie firmada con vendedor, identificador y CSRF
+end
+
+Vendedor -> Navegador: Abrir ruta protegida
+Navegador -> Flask: Solicitud con cookie
+Flask -> Flask: Verificar firma y extraer identificador
+Flask -> DB: Consultar estado del identificador
+DB --> Flask: revocada=0 / revocada=1 / sin registro
+alt Sesión activa
+    Flask -> Flask: Verificar CSRF si modifica datos
+    Flask --> Navegador: Atender ruta protegida
+else Sesión ausente, revocada o desconocida
+    Flask --> Navegador: Redirigir a /login y limpiar cookie de sesión
+end
+
+Vendedor -> Navegador: Cerrar sesión
+Navegador -> Flask: POST /logout con CSRF
+Flask -> DB: Marcar identificador revocada=1
+DB --> Flask: Revocación confirmada
+Flask -> Flask: Limpiar sesión del navegador
+Flask --> Navegador: Redirigir a /login
+
+note over Navegador, DB
+Una cookie copiada conserva una firma válida,
+pero el servidor rechaza su identificador revocado.
+end note
+@enduml
