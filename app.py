@@ -7,7 +7,7 @@ from datetime import timedelta
 from flask import Flask, abort, redirect, render_template, render_template_string, request, session, url_for
 from werkzeug.security import check_password_hash
 
-from ventas import bp as ventas_bp, inicializar_bd
+from ventas import bp as ventas_bp, conectar, inicializar_bd
 from reservas import bp as reservas_bp, contar_reservas_pendientes, reservas_recientes
 
 
@@ -88,10 +88,109 @@ def create_app(test_config=None):
     @app.route('/buscar')
     def buscar():
         termino = (request.args.get('q') or '').strip()[:100]
+        if len(termino) < 3:
+            return render_template_string('''
+            {% extends "base.html" %}
+            {% block content %}
+            <div class="glass-panel" style="text-align:center;padding:40px;">
+                <h2 style="color:var(--kt-red);margin-bottom:12px;"><i class="fa-solid fa-triangle-exclamation"></i> Búsqueda no válida</h2>
+                <p style="color:var(--text-muted);">Ingresa al menos 3 caracteres para buscar productos, usuarios de Instagram o códigos de reserva.</p>
+                <a href="/" class="btn-custom btn-outline-custom mt-4">Volver al Dashboard</a>
+            </div>
+            {% endblock %}''')
+
+        patron = f"%{termino.lstrip('@')}%"
+        conn = conectar()
+        try:
+            productos = conn.execute(
+                "SELECT id_producto, nombre, categoria, precio, stock_disponible "
+                "FROM producto WHERE nombre LIKE ? OR categoria LIKE ? ORDER BY nombre LIMIT 20",
+                (patron, patron),
+            ).fetchall()
+            reservas = conn.execute(
+                "SELECT id_reserva, codigo, usuario_instagram, estado, monto_total "
+                "FROM reserva WHERE codigo LIKE ? OR usuario_instagram LIKE ? ORDER BY id_reserva DESC LIMIT 20",
+                (patron, patron),
+            ).fetchall()
+        finally:
+            conn.close()
+
         return render_template_string('''
-        {% extends "base.html" %}{% block content %}<div class="glass-panel" style="text-align:center;padding:50px;">
-        <h2>Resultados de búsqueda</h2><p>Buscando en inventario o Instagram: <strong>{{ termino }}</strong></p>
-        <a href="/" class="btn-custom btn-outline-custom mt-4">Volver al inicio</a></div>{% endblock %}''', termino=termino)
+        {% extends "base.html" %}
+        {% block content %}
+        <div class="glass-panel" style="margin-bottom:24px;">
+            <h2 style="font-family:'Orbitron',sans-serif;font-size:1.1rem;margin-bottom:8px;">
+                <i class="fa-solid fa-magnifying-glass" style="color:var(--kt-yellow);"></i> Resultados para: «{{ termino }}»
+            </h2>
+            <p style="color:var(--text-muted);font-size:0.85rem;">{{ productos|length }} producto(s) y {{ reservas|length }} reserva(s) encontrada(s).</p>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:24px;">
+            <div class="glass-panel">
+                <h3 style="font-family:'Orbitron',sans-serif;font-size:0.95rem;margin-bottom:16px;color:var(--kt-yellow);">
+                    <i class="fa-solid fa-boxes-stacked"></i> Productos en Inventario
+                </h3>
+                {% if productos %}
+                <table style="width:100%;border-collapse:collapse;">
+                    <thead>
+                        <tr style="text-align:left;color:var(--text-muted);font-size:0.75rem;border-bottom:1px solid rgba(255,255,255,0.08);">
+                            <th style="padding:8px;">Producto</th>
+                            <th style="padding:8px;">Precio</th>
+                            <th style="padding:8px;">Stock</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for p in productos %}
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.04);font-size:0.85rem;">
+                            <td style="padding:8px;">{{ p['nombre'] }}<br><small style="color:var(--text-muted);">{{ p['categoria'] }}</small></td>
+                            <td style="padding:8px;">{{ p['precio'] | clp }}</td>
+                            <td style="padding:8px;">{{ p['stock_disponible'] }} und.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                <a href="/caja" class="btn-custom btn-primary-custom mt-3" style="font-size:0.75rem;">Ir a Punto de Venta</a>
+                {% else %}
+                <p style="color:var(--text-muted);font-size:0.85rem;">No se encontraron productos con ese término.</p>
+                {% endif %}
+            </div>
+
+            <div class="glass-panel">
+                <h3 style="font-family:'Orbitron',sans-serif;font-size:0.95rem;margin-bottom:16px;color:var(--kt-yellow);">
+                    <i class="fa-brands fa-instagram"></i> Reservas Instagram
+                </h3>
+                {% if reservas %}
+                <table style="width:100%;border-collapse:collapse;">
+                    <thead>
+                        <tr style="text-align:left;color:var(--text-muted);font-size:0.75rem;border-bottom:1px solid rgba(255,255,255,0.08);">
+                            <th style="padding:8px;">Código / IG</th>
+                            <th style="padding:8px;">Estado</th>
+                            <th style="padding:8px;">Acción</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for r in reservas %}
+                        <tr style="border-bottom:1px solid rgba(255,255,255,0.04);font-size:0.85rem;">
+                            <td style="padding:8px;"><strong>{{ r['codigo'] }}</strong><br>@{{ r['usuario_instagram'] }}</td>
+                            <td style="padding:8px;">{{ r['estado'] | estado_reserva }}</td>
+                            <td style="padding:8px;">
+                                {% if r['estado'] == 'lista_retiro' %}
+                                <a href="/retiro-rapido?q={{ r['codigo'] }}" class="btn-custom btn-primary-custom" style="padding:4px 10px;font-size:0.7rem;">Retirar</a>
+                                {% else %}
+                                <a href="/reservas" class="btn-custom btn-outline-custom" style="padding:4px 10px;font-size:0.7rem;">Ver</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                {% else %}
+                <p style="color:var(--text-muted);font-size:0.85rem;">No se encontraron reservas con ese término.</p>
+                {% endif %}
+            </div>
+        </div>
+        <a href="/" class="btn-custom btn-outline-custom mt-4">Volver al Dashboard</a>
+        {% endblock %}''', termino=termino, productos=productos, reservas=reservas)
 
     @app.route('/inventario')
     def inventario():
